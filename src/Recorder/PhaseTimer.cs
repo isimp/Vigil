@@ -180,6 +180,7 @@ namespace Vigil.Recorder
         private readonly List<string> _failed = new List<string>();
         private readonly List<MethodBase> _deepMethods = new List<MethodBase>();
         private int _modHooks;
+        private int _leftAlone;
 
         public PhaseTimer(InstrumentJournal journal, bool measureAllocations)
         {
@@ -211,6 +212,8 @@ namespace Vigil.Recorder
         public IReadOnlyList<string> Missing => _missing;
         public IReadOnlyList<string> Failed => _failed;
         public int ModHooks => _modHooks;
+        /// <summary>Mod components whose callbacks are not timed because their mod unloads when patched (<see cref="HandsOff"/>).</summary>
+        public int LeftAlone => _leftAlone;
         private static bool s_deepRunning;
 
         public void HookGame()
@@ -314,6 +317,7 @@ namespace Vigil.Recorder
                 foreach (var t in types)
                 {
                     if (t == null || t.ContainsGenericParameters || !typeof(MonoBehaviour).IsAssignableFrom(t)) continue;
+                    if (HandsOff.Reason(t.FullName) != null) { _leftAlone++; continue; }
                     foreach (var name in new[] { "Update", "FixedUpdate", "LateUpdate", "OnGUI" })
                     {
                         MethodInfo m;

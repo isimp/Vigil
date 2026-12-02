@@ -1251,6 +1251,7 @@ namespace Vigil.Recorder
             if (_timer.Missing.Count > 0) sb.AppendLine("Game methods not found in this version (not timed): " + string.Join(", ", _timer.Missing.ToArray()));
             if (_timer.Failed.Count > 0) sb.AppendLine("Hooks not installed: " + string.Join("; ", _timer.Failed.ToArray()));
             sb.AppendLine("Timed: " + _timer.Slots.Count(s => s.Mod == null) + " game methods, " + _timer.ModHooks + " mod callbacks." +
+                (_timer.LeftAlone > 0 ? " Not timed: " + _timer.LeftAlone + " Vapok components (their mods unload when patched)." : "") +
                 (PhaseTimer.AllocationsMeasured ? " Allocations measured per method." : " Allocations per method: not reported by this runtime."));
             sb.AppendLine("Mods and versions: Vigil-mods.tsv. Config files: Vigil-configs.tsv. Machine: Vigil-system.txt. Harmony patches: Vigil-patches.tsv.");
             return sb.ToString();

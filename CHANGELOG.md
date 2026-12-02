@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.48.3
+
+Works with Adventure Backpacks 2.4.9. That version unloads itself, and with it Shield Me Bruh, when another mod hooks its start-up code, and Vigil's timers on every mod's per-frame work did. Your backpacks then went missing from your inventory on the next save. Vigil now leaves that code untimed, and the self-test checks that no Vigil hook sits there.
+
 ## 0.48.2
 
 *AdjustablePortals: favourite portals* and *AdjustablePortals' map shows only the portals* work with AdjustablePortals 0.8.1, whose glowing portal pins had made them step aside.

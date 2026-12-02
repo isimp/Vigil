@@ -500,6 +500,7 @@ namespace Vigil.Recorder
                 ? new SelfTestReport.Check(area, "Vigil's own work in the per-mod timing", SelfTestReport.Result.Pass, own.Count + " parts timed, such as " + own[0].Label)
                 : new SelfTestReport.Check(area, "Vigil's own work in the per-mod timing", ProbeState.Active ? SelfTestReport.Result.Warn : SelfTestReport.Result.Info,
                     ProbeState.Active ? "nothing timed yet" : "not recording now"));
+            checks.Add(HandsOffCheck(area));
             if (!_server)
             {
                 checks.Add(SpawnWatch.HookProblem == null
@@ -617,6 +618,42 @@ namespace Vigil.Recorder
         {
             try { return row.Get(column)?.ToString(); }
             catch (Exception) { return null; }
+        }
+
+        /// <summary>
+        /// Reads every Harmony patch in the game and fails when a Vigil hook sits on code whose mod
+        /// unloads itself when patched (<see cref="HandsOff"/>). Runs whatever the ModCallbacks setting.
+        /// </summary>
+        private static SelfTestReport.Check HandsOffCheck(string area)
+        {
+            const string name = "no Vigil hook on code that makes its mod unload";
+            try
+            {
+                int guardedTypes = 0;
+                foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+                {
+                    Type[] types;
+                    try { types = asm.GetTypes(); }
+                    catch (System.Reflection.ReflectionTypeLoadException e) { types = e.Types; }
+                    catch (Exception) { continue; }
+                    foreach (var t in types)
+                        if (t != null && HandsOff.Reason(t.FullName) != null) guardedTypes++;
+                }
+                var patched = new List<HandsOff.Patched>();
+                foreach (var m in HarmonyLib.Harmony.GetAllPatchedMethods())
+                {
+                    var info = HarmonyLib.Harmony.GetPatchInfo(m);
+                    if (info != null) patched.Add(new HandsOff.Patched(m.DeclaringType?.FullName, m.Name, info.Owners));
+                }
+                var verdict = HandsOff.Judge(patched, guardedTypes);
+                return new SelfTestReport.Check(area, name,
+                    !verdict.Ok ? SelfTestReport.Result.Fail
+                    : verdict.NothingToCheck ? SelfTestReport.Result.Info : SelfTestReport.Result.Pass, verdict.Text);
+            }
+            catch (Exception e)
+            {
+                return new SelfTestReport.Check(area, name, SelfTestReport.Result.Warn, "could not read the patches: " + e.GetType().Name);
+            }
         }
     }
 }
