@@ -6,54 +6,71 @@ namespace Vigil.Tests
 {
     /// <summary>
     /// The two buttons at the top of the panel beside AdjustablePortals' map: "Last ported from",
-    /// which goes back to the portal the player's last trip started from, and "Favourite this
-    /// portal", which marks the portal the player stands at. AdjustablePortals leaves that portal
-    /// out of its list, so the list cannot mark it, and keeps no memory of where a trip began.
+    /// which goes back to the portal the player's last trip on this world started from, and
+    /// "Favourite this portal", which marks the portal the player stands at. AdjustablePortals
+    /// leaves that portal out of its list, so the list cannot mark it, and keeps no memory of where
+    /// a trip began.
     /// </summary>
     public sealed class PortalPanelButtonsTests
     {
         private static readonly VehicleId Home = new VehicleId(111L, 1u), Camp = new VehicleId(-222L, 3u), Dock = new VehicleId(111L, 9u);
+        private const long World = 4567890123L, OtherWorld = -77L;
 
         [Fact]
         public void The_portal_a_trip_started_from_is_kept_with_the_character_and_read_back()
         {
             var data = new Dictionary<string, string>();
-            PortalFavourites.WriteLast(data, Camp);
-            Assert.Equal("-222:3", data[PortalFavourites.LastKey]);
-            Assert.Equal(Camp, PortalFavourites.ReadLast(data));
+            PortalFavourites.WriteLast(data, World, Camp);
+            Assert.Equal("4567890123@-222:3", data[PortalFavourites.LastKey]);
+            Assert.Equal(Camp, PortalFavourites.ReadLast(data, World));
         }
 
         [Fact]
         public void A_later_trip_replaces_the_portal_that_was_kept()
         {
             var data = new Dictionary<string, string>();
-            PortalFavourites.WriteLast(data, Camp);
-            PortalFavourites.WriteLast(data, Home);
-            Assert.Equal(Home, PortalFavourites.ReadLast(data));
+            PortalFavourites.WriteLast(data, World, Camp);
+            PortalFavourites.WriteLast(data, World, Home);
+            Assert.Equal(Home, PortalFavourites.ReadLast(data, World));
+        }
+
+        [Fact]
+        public void A_trip_on_another_world_is_no_trip_on_this_one()
+        {
+            // A character's data goes with it to every world; a portal id means nothing on another.
+            var data = new Dictionary<string, string>();
+            PortalFavourites.WriteLast(data, OtherWorld, Camp);
+            Assert.Null(PortalFavourites.ReadLast(data, World));
+            Assert.Equal(Camp, PortalFavourites.ReadLast(data, OtherWorld));
         }
 
         [Fact]
         public void A_character_that_has_made_no_trip_has_no_portal_to_go_back_to()
         {
-            Assert.Null(PortalFavourites.ReadLast(new Dictionary<string, string>()));
+            Assert.Null(PortalFavourites.ReadLast(new Dictionary<string, string>(), World));
         }
 
         [Theory]
+        [InlineData(null)]
         [InlineData("")]
         [InlineData("nonsense")]
-        [InlineData(":5")]
-        [InlineData("7:")]
-        [InlineData("8:-1")]
+        [InlineData("-222:3")]
+        [InlineData("x@-222:3")]
+        [InlineData("4567890123@")]
+        [InlineData("4567890123@:5")]
+        [InlineData("4567890123@7:")]
+        [InlineData("4567890123@8:-1")]
         public void An_unreadable_kept_portal_counts_as_no_trip(string kept)
         {
-            Assert.Null(PortalFavourites.ReadLast(new Dictionary<string, string> { [PortalFavourites.LastKey] = kept }));
+            // "-222:3" is a note without its world, as no release wrote it.
+            Assert.Null(PortalFavourites.ReadLast(new Dictionary<string, string> { [PortalFavourites.LastKey] = kept }, World));
         }
 
         [Fact]
         public void The_kept_portal_does_not_touch_the_favourites_kept_beside_it()
         {
             var data = new Dictionary<string, string> { [PortalFavourites.BookKey] = "111:1" };
-            PortalFavourites.WriteLast(data, Camp);
+            PortalFavourites.WriteLast(data, World, Camp);
             Assert.Equal("111:1", data[PortalFavourites.BookKey]);
             Assert.NotEqual(PortalFavourites.BookKey, PortalFavourites.LastKey);
         }
@@ -89,8 +106,10 @@ namespace Vigil.Tests
         [Fact]
         public void A_rebuilt_portal_is_not_the_one_the_trip_started_from()
         {
-            // Same user, new world id.
-            Assert.Equal(PortalFavourites.BackState.NotOffered, PortalFavourites.BackButton(new VehicleId(111L, 2u), Home, new[] { Home }).State);
+            // The trip left the old Mine (111:2); the Mine standing there now was built again (111:7).
+            var oldMine = new VehicleId(111L, 2u);
+            var newMine = new VehicleId(111L, 7u);
+            Assert.Equal(PortalFavourites.BackState.NotOffered, PortalFavourites.BackButton(oldMine, Home, new[] { Camp, newMine }).State);
         }
 
         [Fact]
@@ -114,7 +133,8 @@ namespace Vigil.Tests
         public void The_whole_wording_of_the_back_button_says_what_it_is_for_and_why_it_cannot_be_used()
         {
             Assert.Equal("Last ported from: Swamp camp", PortalFavourites.BackHover(PortalFavourites.BackState.Ready, "Swamp camp"));
-            Assert.Equal("Last ported from: no trip made yet", PortalFavourites.BackHover(PortalFavourites.BackState.NoTripYet, "Swamp camp"));
+            // Trips made before the note was kept, with the switch off or on another world are not known.
+            Assert.Equal("Last ported from: no trip noted yet on this world", PortalFavourites.BackHover(PortalFavourites.BackState.NoTripYet, "Swamp camp"));
             Assert.Equal("Last ported from: this is that portal", PortalFavourites.BackHover(PortalFavourites.BackState.HereAlready, "Swamp camp"));
             Assert.Equal("Last ported from: not listed now, torn down or locked", PortalFavourites.BackHover(PortalFavourites.BackState.NotOffered, "Swamp camp"));
         }
@@ -154,16 +174,32 @@ namespace Vigil.Tests
         }
 
         [Fact]
-        public void The_panel_says_when_last_ported_from_stepped_aside_while_the_rest_works()
+        public void The_panel_has_its_own_line_for_last_ported_from()
         {
-            Assert.Equal("working · 3 favourites marked or unmarked · 2 trips from the list beside the map · last ported from stepped aside: its trip code changed",
-                PortalFavourites.Line(true, true, null, 3, 2, "its trip code changed"));
+            Assert.StartsWith("off", PortalFavourites.LastFromLine(false, true, null, null, 0));
+            Assert.StartsWith("not needed", PortalFavourites.LastFromLine(true, false, null, null, 0));
+            Assert.Equal("working · 5 trips noted", PortalFavourites.LastFromLine(true, true, null, null, 5));
         }
 
         [Fact]
-        public void The_panel_leaves_the_trip_note_out_while_last_ported_from_works()
+        public void Last_ported_from_stepping_aside_reads_as_stepped_aside_so_the_self_test_warns()
         {
-            Assert.Equal("working · 3 favourites marked or unmarked · 2 trips from the list beside the map", PortalFavourites.Line(true, true, null, 3, 2, null));
+            // The self-test and the Patches tab judge a line by its first words.
+            Assert.Equal("stepped aside: its trip code changed", PortalFavourites.LastFromLine(true, true, null, "its trip code changed", 5));
+        }
+
+        [Fact]
+        public void When_the_whole_patch_stepped_aside_last_ported_from_did_too()
+        {
+            Assert.Equal("stepped aside: its picker code changed", PortalFavourites.LastFromLine(true, true, "its picker code changed", null, 0));
+            // The whole patch's reason comes first: it is why nothing of it works.
+            Assert.Equal("stepped aside: its picker code changed", PortalFavourites.LastFromLine(true, true, "its picker code changed", "its trip code changed", 0));
+        }
+
+        [Fact]
+        public void The_favourites_line_is_unchanged_by_last_ported_from()
+        {
+            Assert.Equal("working · 3 favourites marked or unmarked · 2 trips from the list beside the map", PortalFavourites.Line(true, true, null, 3, 2));
         }
     }
 }

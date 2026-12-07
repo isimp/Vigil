@@ -20,7 +20,7 @@ namespace Vigil.Core
         /// <summary>The character's data entry holding the favourites.</summary>
         public const string BookKey = "Vigil AdjustablePortals favourite portals";
 
-        /// <summary>The character's data entry holding the portal the last trip started from, by its world id as in the favourites.</summary>
+        /// <summary>The character's data entry holding the portal the last trip started from and the world it stands on (<see cref="WriteLast"/>).</summary>
         public const string LastKey = "Vigil AdjustablePortals last ported from";
 
         /// <summary>Vigil's own book of TargetPortal favourites by world id, and TargetPortal's list of them by place.</summary>
@@ -95,15 +95,21 @@ namespace Vigil.Core
             return favourites;
         }
 
-        /// <summary>Keeps the portal a trip started from; a later trip replaces it.</summary>
-        public static void WriteLast(IDictionary<string, string> data, VehicleId portal) => data[LastKey] = FormatBook(new[] { portal });
+        /// <summary>
+        /// Keeps the portal a trip started from, as "world@user:id": a character's data goes with it to
+        /// every world, and a portal's id means something only on its own. A later trip replaces it.
+        /// </summary>
+        public static void WriteLast(IDictionary<string, string> data, long world, VehicleId portal) =>
+            data[LastKey] = world.ToString(CultureInfo.InvariantCulture) + "@" + FormatBook(new[] { portal });
 
-        /// <summary>The portal the last trip started from; none for a character without a trip kept or with an unreadable entry.</summary>
-        public static VehicleId? ReadLast(IDictionary<string, string> data)
+        /// <summary>The portal the last trip on <paramref name="world"/> started from; none without a trip kept there or with an unreadable entry.</summary>
+        public static VehicleId? ReadLast(IDictionary<string, string> data, long world)
         {
-            if (!data.TryGetValue(LastKey, out string text)) return null;
-            var kept = ParseBook(text);
-            return kept.Count > 0 ? kept[0] : (VehicleId?)null;
+            if (!data.TryGetValue(LastKey, out string text) || string.IsNullOrEmpty(text)) return null;
+            int at = text.IndexOf('@');
+            if (at <= 0 || !long.TryParse(text.Substring(0, at), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out long kept) || kept != world) return null;
+            var portal = ParseBook(text.Substring(at + 1));
+            return portal.Count > 0 ? portal[0] : (VehicleId?)null;
         }
 
         /// <summary>Whether the button "Last ported from" can be used, and if not why.</summary>
@@ -111,7 +117,7 @@ namespace Vigil.Core
         {
             /// <summary>The portal is offered: one click goes there.</summary>
             Ready,
-            /// <summary>No trip has been made with this patch on.</summary>
+            /// <summary>No trip on this world has been noted: none made with this patch on, or the last was on another world.</summary>
             NoTripYet,
             /// <summary>The player stands at that portal, which AdjustablePortals never offers.</summary>
             HereAlready,
@@ -151,7 +157,7 @@ namespace Vigil.Core
             switch (state)
             {
                 case BackState.Ready: return "Last ported from: " + name;
-                case BackState.NoTripYet: return "Last ported from: no trip made yet";
+                case BackState.NoTripYet: return "Last ported from: no trip noted yet on this world";
                 case BackState.HereAlready: return "Last ported from: this is that portal";
                 default: return "Last ported from: not listed now, torn down or locked";
             }
@@ -295,17 +301,27 @@ namespace Vigil.Core
             return string.Format(CultureInfo.InvariantCulture, "working · {0} portal maps shown with only their portals", maps);
         }
 
-        /// <summary>
-        /// What "AdjustablePortals: favourite portals" does on this game, in words; <paramref name="lastFromProblem"/>
-        /// is why the button "Last ported from" does not work while the rest does.
-        /// </summary>
-        public static string Line(bool on, bool found, string problem, long toggled, long trips, string lastFromProblem = null)
+        /// <summary>What "AdjustablePortals: favourite portals" does on this game, in words.</summary>
+        public static string Line(bool on, bool found, string problem, long toggled, long trips)
         {
             if (!on) return "off: this game's switch (Patches.AdjustablePortalsFavourites)";
             if (!found) return "not needed: AdjustablePortals is not installed";
             if (problem != null) return "stepped aside: " + problem;
-            string line = string.Format(CultureInfo.InvariantCulture, "working · {0} favourites marked or unmarked · {1} trips from the list beside the map", toggled, trips);
-            return lastFromProblem == null ? line : line + " · last ported from stepped aside: " + lastFromProblem;
+            return string.Format(CultureInfo.InvariantCulture, "working · {0} favourites marked or unmarked · {1} trips from the list beside the map", toggled, trips);
+        }
+
+        /// <summary>
+        /// What the button "Last ported from" does on this game, in words, on a line of its own: it
+        /// can step aside (<paramref name="tripProblem"/>) while the rest of the patch works, and the
+        /// self-test and the Patches tab judge a line by its first words.
+        /// </summary>
+        public static string LastFromLine(bool on, bool found, string problem, string tripProblem, long noted)
+        {
+            if (!on) return "off: this game's switch (Patches.AdjustablePortalsFavourites)";
+            if (!found) return "not needed: AdjustablePortals is not installed";
+            if (problem != null) return "stepped aside: " + problem;
+            if (tripProblem != null) return "stepped aside: " + tripProblem;
+            return string.Format(CultureInfo.InvariantCulture, "working · {0} trips noted", noted);
         }
     }
 }

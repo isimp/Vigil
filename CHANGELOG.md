@@ -2,7 +2,7 @@
 
 ## 0.49.0
 
-*AdjustablePortals: favourite portals*: the panel beside the map gets two buttons at its top. *Favourite this portal* marks the portal you stand at, which AdjustablePortals leaves out of its list, so it could not be starred there. The other button is named for the portal your last trip started from and takes you back there; with no trip yet, or when that portal is gone or not offered, it says so in a few words, and the pointer over it shows why. Trips are noted from this version on, with AdjustablePortals 0.8.0 or later; with 0.7.0 only the favourite button shows.
+*AdjustablePortals: favourite portals*: the panel beside the map gets two buttons at its top. *Favourite this portal* marks the portal you stand at, which AdjustablePortals leaves out of its list, so it could not be starred there. The other button is named for the portal your last trip on this world started from and takes you back there; with no trip yet, or when that portal is gone or not offered, it says so in a few words, and with the pointer over it the panel's last line says why. Trips are noted from this version on, with AdjustablePortals 0.8.0 or later; with 0.7.0 only the favourite button shows, and the Patches tab and the self-test say so.
 
 ## 0.48.3
 

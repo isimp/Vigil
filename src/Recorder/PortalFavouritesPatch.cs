@@ -75,9 +75,11 @@ namespace Vigil.Recorder
         /// <summary>Why "Last ported from" does not work while the rest does; null while it does.</summary>
         public static string TripProblem { get; private set; }
 
-        private static long s_toggled, s_trips, s_portalMaps;
+        private static long s_toggled, s_trips, s_portalMaps, s_noted;
 
-        public static string State => PortalFavourites.Line(On, Found, Problem, s_toggled, s_trips, TripProblem);
+        public static string State => PortalFavourites.Line(On, Found, Problem, s_toggled, s_trips);
+        /// <summary>The button "Last ported from" on a line of its own, so its stepping aside shows as such.</summary>
+        public static string LastFromState => PortalFavourites.LastFromLine(On, Found, Problem, TripProblem, s_noted);
         public static string OnlyPortalsState => PortalFavourites.OnlyPortalsLine(OnlyPortals, Found, Problem, s_portalMaps);
 
         /// <summary>HUDCompass's markers (its DynamicMapMarkers.Markers, each a MarkerData with a Marker and a Nametag); none without HUDCompass.</summary>
@@ -115,6 +117,9 @@ namespace Vigil.Recorder
         /// <summary>The portal the open map picker was opened at, which is none of its destinations; none when its id could not be read.</summary>
         private static VehicleId? s_sourceId;
         private static GameObject s_side;
+        /// <summary>The panel's foot line: the hint, or what the back button under the pointer says.</summary>
+        private static Text s_foot;
+        private const string FootHint = "Star or right click a portal to mark it; drag a favourite by its grip to reorder.";
         private static InputField s_filter;
         private static RectTransform s_sideContent;
         private static float s_sideWidth;
@@ -255,8 +260,10 @@ namespace Vigil.Recorder
             {
                 var player = Player.m_localPlayer;
                 var source = SourceId(__0);
-                if (player == null || !source.HasValue) return;
-                PortalFavourites.WriteLast(player.m_customData, source.Value);
+                var world = WorldId();
+                if (player == null || !source.HasValue || !world.HasValue) return;
+                PortalFavourites.WriteLast(player.m_customData, world.Value, source.Value);
+                s_noted++;
             }
             catch (Exception e)
             {
@@ -264,6 +271,9 @@ namespace Vigil.Recorder
                 s_log?.Invoke("Vigil: AdjustablePortals' last ported from stepped aside: " + TripProblem);
             }
         }
+
+        /// <summary>The id of the world being played, which the server sends to each player; none before it is known.</summary>
+        private static long? WorldId() => ZNet.World != null ? ZNet.World.m_uid : (long?)null;
 
         /// <summary>The world id of the portal a trip or a picker starts at; none while its object has no ZDO.</summary>
         private static VehicleId? SourceId(TeleportWorld source)
@@ -528,6 +538,7 @@ namespace Vigil.Recorder
                 UnityEngine.Object.Destroy(s_side);
             }
             s_side = null;
+            s_foot = null;
             s_filter = null;
             s_sideContent = null;
             s_firstShown = null;
@@ -577,7 +588,7 @@ namespace Vigil.Recorder
             if (scroll != null && scroll.viewport != null) scroll.viewport.gameObject.AddComponent<ListWheel>().Scroll = scroll;
             // The scroll bar and its border take this much of the width, as in AdjustablePortals' list.
             s_sideWidth = inner - 16f;
-            s_addText.Invoke(null, new object[] { s_side.transform, 16f, height - SideFoot + 2f, inner, SideFoot - 8f, "Star or right click a portal to mark it; drag a favourite by its grip to reorder.", 13, TextAnchor.MiddleLeft, (Color?)Orange });
+            s_foot = (Text)s_addText.Invoke(null, new object[] { s_side.transform, 16f, height - SideFoot + 2f, inner, SideFoot - 8f, FootHint, 13, TextAnchor.MiddleLeft, (Color?)Orange });
             FillSide();
         }
 
@@ -590,7 +601,8 @@ namespace Vigil.Recorder
         private static void PanelButtons(VehicleId source, float x, float y, float total)
         {
             var player = Player.m_localPlayer;
-            var last = player != null ? PortalFavourites.ReadLast(player.m_customData) : null;
+            var world = WorldId();
+            var last = player != null && world.HasValue ? PortalFavourites.ReadLast(player.m_customData, world.Value) : null;
             bool backShown = TripProblem == null;
             var (favouriteWidth, backWidth) = PortalFavourites.ButtonWidths(total, SideGap, backShown);
             FavouriteButton(source, x, y, favouriteWidth);
@@ -630,11 +642,29 @@ namespace Vigil.Recorder
             var label = (Text)s_addText.Invoke(null, new object[] { button.transform, ButtonIconRoom, 0f, room, SideButtons, PortalFavourites.BackLabel(state, name), ButtonFont, TextAnchor.MiddleLeft, ready ? null : (Color?)Dim });
             FitText(label, room);
             BackArrow(button.transform, ready ? Orange : Dim);
-            // Pointer events reach a button that cannot be pressed too: the whole wording shows in its place.
-            var reveal = button.gameObject.AddComponent<NameReveal>();
-            reveal.Name = label;
-            reveal.Full = PortalFavourites.BackHover(state, name);
-            reveal.FullWidth = room;
+            // Pointer events reach a button that cannot be pressed too; the button is too small for the
+            // whole wording, so it shows in the panel's foot, where the hint stands otherwise.
+            button.gameObject.AddComponent<FootWords>().Words = PortalFavourites.BackHover(state, name);
+        }
+
+        /// <summary>While the pointer is over its object, the panel's foot line says <see cref="Words"/> instead of the hint.</summary>
+        private sealed class FootWords : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler
+        {
+            public string Words;
+
+            public void OnPointerEnter(PointerEventData eventData)
+            {
+                if (s_foot != null) s_foot.text = Words;
+            }
+
+            public void OnPointerExit(PointerEventData eventData) => Hint();
+
+            private void OnDisable() => Hint();
+
+            private static void Hint()
+            {
+                if (s_foot != null) s_foot.text = FootHint;
+            }
         }
 
         /// <summary>A button's text at the largest size from <see cref="ButtonFont"/> down to <see cref="ButtonFontMin"/> that fits <paramref name="width"/>, cut with "..." when none does.</summary>
