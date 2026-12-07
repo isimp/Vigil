@@ -20,6 +20,9 @@ namespace Vigil.Core
         /// <summary>The character's data entry holding the favourites.</summary>
         public const string BookKey = "Vigil AdjustablePortals favourite portals";
 
+        /// <summary>The character's data entry holding the portal the last trip started from, by its world id as in the favourites.</summary>
+        public const string LastKey = "Vigil AdjustablePortals last ported from";
+
         /// <summary>Vigil's own book of TargetPortal favourites by world id, and TargetPortal's list of them by place.</summary>
         public const string TargetPortalBookKey = "Vigil TargetPortal favourite portals", TargetPortalFavouritesKey = "TargetPortal Favorites";
 
@@ -90,6 +93,85 @@ namespace Vigil.Core
                 if (!favourites.Contains(portal)) favourites.Add(portal);
             }
             return favourites;
+        }
+
+        /// <summary>Keeps the portal a trip started from; a later trip replaces it.</summary>
+        public static void WriteLast(IDictionary<string, string> data, VehicleId portal) => data[LastKey] = FormatBook(new[] { portal });
+
+        /// <summary>The portal the last trip started from; none for a character without a trip kept or with an unreadable entry.</summary>
+        public static VehicleId? ReadLast(IDictionary<string, string> data)
+        {
+            if (!data.TryGetValue(LastKey, out string text)) return null;
+            var kept = ParseBook(text);
+            return kept.Count > 0 ? kept[0] : (VehicleId?)null;
+        }
+
+        /// <summary>Whether the button "Last ported from" can be used, and if not why.</summary>
+        public enum BackState
+        {
+            /// <summary>The portal is offered: one click goes there.</summary>
+            Ready,
+            /// <summary>No trip has been made with this patch on.</summary>
+            NoTripYet,
+            /// <summary>The player stands at that portal, which AdjustablePortals never offers.</summary>
+            HereAlready,
+            /// <summary>AdjustablePortals does not offer it now: it was torn down, or it does not meet the activation requirements.</summary>
+            NotOffered,
+        }
+
+        /// <summary>
+        /// The state of the button "Last ported from" and, when ready, the place in
+        /// <paramref name="offered"/> of the portal it goes to. A portal torn down and built again
+        /// has a new world id, so it is not the portal the trip started from.
+        /// </summary>
+        public static (BackState State, int Index) BackButton(VehicleId? last, VehicleId source, IReadOnlyList<VehicleId> offered)
+        {
+            if (!last.HasValue) return (BackState.NoTripYet, -1);
+            if (last.Value.Equals(source)) return (BackState.HereAlready, -1);
+            for (int i = 0; i < offered.Count; i++)
+                if (offered[i].Equals(last.Value)) return (BackState.Ready, i);
+            return (BackState.NotOffered, -1);
+        }
+
+        /// <summary>What the button "Last ported from" shows: the portal's name, or a few words on why there is none.</summary>
+        public static string BackLabel(BackState state, string name)
+        {
+            switch (state)
+            {
+                case BackState.Ready: return name;
+                case BackState.NoTripYet: return "No trip yet";
+                case BackState.HereAlready: return "You are at it";
+                default: return "Not available";
+            }
+        }
+
+        /// <summary>What the button "Last ported from" says while the pointer is over it, whole.</summary>
+        public static string BackHover(BackState state, string name)
+        {
+            switch (state)
+            {
+                case BackState.Ready: return "Last ported from: " + name;
+                case BackState.NoTripYet: return "Last ported from: no trip made yet";
+                case BackState.HereAlready: return "Last ported from: this is that portal";
+                default: return "Last ported from: not listed now, torn down or locked";
+            }
+        }
+
+        /// <summary>The button that marks the portal the player stands at: it unmarks one that is marked.</summary>
+        public static string FavouriteLabel(bool favourite) => favourite ? "Unfavourite this portal" : "Favourite this portal";
+
+        /// <summary>Share of the buttons' row the back button takes: its name is the shorter text, and the full wording shows on hover.</summary>
+        private const float BackShare = 0.44f;
+
+        /// <summary>
+        /// The widths of the two buttons in a row of <paramref name="total"/> with <paramref name="gap"/>
+        /// between them: the favourite button the wider; with no back button the favourite button has the row.
+        /// </summary>
+        public static (float Favourite, float Back) ButtonWidths(float total, float gap, bool backShown)
+        {
+            if (!backShown) return (total, 0f);
+            float back = (total - gap) * BackShare;
+            return (total - gap - back, back);
         }
 
         /// <summary>
@@ -213,13 +295,17 @@ namespace Vigil.Core
             return string.Format(CultureInfo.InvariantCulture, "working · {0} portal maps shown with only their portals", maps);
         }
 
-        /// <summary>What "AdjustablePortals: favourite portals" does on this game, in words.</summary>
-        public static string Line(bool on, bool found, string problem, long toggled, long trips)
+        /// <summary>
+        /// What "AdjustablePortals: favourite portals" does on this game, in words; <paramref name="lastFromProblem"/>
+        /// is why the button "Last ported from" does not work while the rest does.
+        /// </summary>
+        public static string Line(bool on, bool found, string problem, long toggled, long trips, string lastFromProblem = null)
         {
             if (!on) return "off: this game's switch (Patches.AdjustablePortalsFavourites)";
             if (!found) return "not needed: AdjustablePortals is not installed";
             if (problem != null) return "stepped aside: " + problem;
-            return string.Format(CultureInfo.InvariantCulture, "working · {0} favourites marked or unmarked · {1} trips from the list beside the map", toggled, trips);
+            string line = string.Format(CultureInfo.InvariantCulture, "working · {0} favourites marked or unmarked · {1} trips from the list beside the map", toggled, trips);
+            return lastFromProblem == null ? line : line + " · last ported from stepped aside: " + lastFromProblem;
         }
     }
 }

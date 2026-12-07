@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.49.0
+
+*AdjustablePortals: favourite portals*: the panel beside the map gets two buttons at its top. *Favourite this portal* marks the portal you stand at, which AdjustablePortals leaves out of its list, so it could not be starred there. The other button is named for the portal your last trip started from and takes you back there; with no trip yet, or when that portal is gone or not offered, it says so in a few words, and the pointer over it shows why. Trips are noted from this version on, with AdjustablePortals 0.8.0 or later; with 0.7.0 only the favourite button shows.
+
 ## 0.48.3
 
 Works with Adventure Backpacks 2.4.9. That version unloads itself, and with it Shield Me Bruh, when another mod hooks its start-up code, and Vigil's timers on every mod's per-frame work did. Your backpacks then went missing from your inventory on the next save. Vigil now leaves that code untimed, and the self-test checks that no Vigil hook sits there.

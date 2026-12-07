@@ -22,7 +22,12 @@ namespace Vigil.Recorder
     /// and <c>Close</c>) adds a pin per destination; while it is open a right click on one marks or
     /// unmarks it, favourite pins carry a star, and a panel beside the map lists every portal as its
     /// list does, a filter over the favourites and all other portals, a click on a row travelling there
-    /// through AdjustablePortals' own <c>PortalTargeting.TravelTo</c>.
+    /// through AdjustablePortals' own <c>PortalTargeting.TravelTo</c>. At the panel's top stand two
+    /// buttons: "Favourite this portal" marks the portal the player stands at, which the list leaves
+    /// out, and a button named for the portal the last trip started from travels back there.
+    /// AdjustablePortals keeps no memory of where a trip began, so a postfix on its
+    /// <c>PortalTargeting.Travel</c> (the step that teleports, in 0.8.0 and later) keeps the source
+    /// portal in the character's data.
     /// Everything is drawn with AdjustablePortals' own <c>PickerUI</c> and the build menu's
     /// favourite star. AdjustablePortals' picker code is compared with the versions known (0.7.0's
     /// and 0.8.0's, which are the same, and 0.8.1's, whose map picker also lays a glow under each
@@ -39,13 +44,19 @@ namespace Vigil.Recorder
         /// </summary>
         private static readonly ulong[] KnownCode = { 0xBE6790BEB9108F48UL, 0xC991017DC0CD1361UL };
 
+        /// <summary>The code of AdjustablePortals' PortalTargeting Travel, the same in 0.8.0, 0.8.1 and 0.9.0; 0.7.0 has no such step.</summary>
+        private static readonly ulong[] KnownTripCode = { 0xFB3A747A582F42F8UL };
+
         private const string StarName = "VigilFavouriteStar";
         private const float StarSize = 20f, StarIndent = 26f, HeadingHeight = 24f;
+        private const float SideButtons = 30f, SideGap = 6f, ButtonIconRoom = 28f, ButtonIconSize = 18f;
+        private const int ButtonFont = 14, ButtonFontMin = 10;
         private const float SideWidth = 340f, SideRow = 32f, SideTop = 52f, SideFilter = 30f, SideListHeight = 400f, SideFoot = 50f, GripWidth = 22f, FocusWidth = 30f, ClearWidth = 30f;
         // Rows are real objects made again on every keystroke in the filter, as in AdjustablePortals' list; past this the filter narrows it.
         private const int SideMaxRows = 300;
         private static readonly Color Orange = new Color(1f, 0.631f, 0.235f, 1f);
         private static readonly Color StarOff = new Color(0.48f, 0.4f, 0.31f, 0.85f);
+        private static readonly Color Dim = new Color(0.62f, 0.55f, 0.43f, 0.9f);
 
         /// <summary>This game's switch for the favourites, kept current by the config entry.</summary>
         public static bool On;
@@ -61,10 +72,12 @@ namespace Vigil.Recorder
         public static bool Found { get; private set; }
         /// <summary>Why the patch stepped aside; null while it is in.</summary>
         public static string Problem { get; private set; }
+        /// <summary>Why "Last ported from" does not work while the rest does; null while it does.</summary>
+        public static string TripProblem { get; private set; }
 
         private static long s_toggled, s_trips, s_portalMaps;
 
-        public static string State => PortalFavourites.Line(On, Found, Problem, s_toggled, s_trips);
+        public static string State => PortalFavourites.Line(On, Found, Problem, s_toggled, s_trips, TripProblem);
         public static string OnlyPortalsState => PortalFavourites.OnlyPortalsLine(OnlyPortals, Found, Problem, s_portalMaps);
 
         /// <summary>HUDCompass's markers (its DynamicMapMarkers.Markers, each a MarkerData with a Marker and a Nametag); none without HUDCompass.</summary>
@@ -83,6 +96,8 @@ namespace Vigil.Recorder
         private static MethodInfo s_rebuild, s_createPanel, s_addText, s_addButton, s_newLayoutRow, s_travelTo, s_screenToWorld;
         private static PropertyInfo s_pinRadius;
         private static readonly AccessTools.FieldRef<Minimap, bool> s_pinUpdate = AccessTools.FieldRefAccess<Minimap, bool>("m_pinUpdateRequired");
+        /// <summary>The portal's network view, a private field of the game's <c>TeleportWorld</c>.</summary>
+        private static readonly AccessTools.FieldRef<TeleportWorld, ZNetView> s_portalView = AccessTools.FieldRefAccess<TeleportWorld, ZNetView>("m_nview");
 
         /// <summary>The favourites, read from the character's data for <see cref="s_bookFor"/>.</summary>
         private static List<VehicleId> s_favourites = new List<VehicleId>();
@@ -97,6 +112,8 @@ namespace Vigil.Recorder
 
         /// <summary>The map picker's destinations, and the panel of favourites beside the map.</summary>
         private static readonly List<object> s_mapDestinations = new List<object>();
+        /// <summary>The portal the open map picker was opened at, which is none of its destinations; none when its id could not be read.</summary>
+        private static VehicleId? s_sourceId;
         private static GameObject s_side;
         private static InputField s_filter;
         private static RectTransform s_sideContent;
@@ -195,11 +212,65 @@ namespace Vigil.Recorder
                 h.Patch(AccessTools.DeclaredMethod(typeof(Minimap), "RemovePinUnderPointer"), prefix: new HarmonyMethod(typeof(PortalFavouritesPatch), nameof(BeforeRightClick)));
                 // The map zooms by the game's wheel value whatever the pointer is over; over the panel it is the list's.
                 h.Patch(AccessTools.DeclaredMethod(typeof(ZInput), "Internal_GetMouseScrollWheel"), postfix: new HarmonyMethod(typeof(PortalFavouritesPatch), nameof(AfterWheel)));
+                HookTrip(h, targeting);
             }
             catch (Exception e)
             {
                 Problem = "AdjustablePortals could not be hooked: " + e.GetType().Name + " " + e.Message;
             }
+        }
+
+        /// <summary>
+        /// The step that teleports, <c>PortalTargeting.Travel(TeleportWorld, Player, Destination)</c>, which
+        /// returns whether the trip began; hooked only when its code is one known, else "Last ported from"
+        /// steps aside by itself and the rest goes on.
+        /// </summary>
+        private static void HookTrip(Harmony h, Type targeting)
+        {
+            try
+            {
+                const BindingFlags any = BindingFlags.Static | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+                var travel = targeting.GetMethods(any).Where(m => m.Name == "Travel" && m.DeclaringType == targeting).ToList();
+                var parameters = travel.Count == 1 ? travel[0].GetParameters() : null;
+                if (parameters == null || travel[0].ReturnType != typeof(bool) || parameters.Length != 3
+                    || parameters[0].ParameterType != typeof(TeleportWorld) || parameters[1].ParameterType != typeof(Player)
+                    || !KnownTripCode.Contains(CodeShape.Hash(new MethodBase[] { travel[0] })))
+                {
+                    TripProblem = "AdjustablePortals' trip code is not one Vigil knows (0.8.0 to 0.9.0 are)";
+                    return;
+                }
+                h.Patch(travel[0], postfix: new HarmonyMethod(typeof(PortalFavouritesPatch), nameof(AfterTravel)));
+            }
+            catch (Exception e)
+            {
+                TripProblem = "its trip step could not be hooked: " + e.GetType().Name + " " + e.Message;
+            }
+        }
+
+        /// <summary>A trip began from <paramref name="__0"/>: that portal is the one the player last ported from.</summary>
+        private static void AfterTravel(TeleportWorld __0, bool __result)
+        {
+            if (!__result || !Working || TripProblem != null) return;
+            try
+            {
+                var player = Player.m_localPlayer;
+                var source = SourceId(__0);
+                if (player == null || !source.HasValue) return;
+                PortalFavourites.WriteLast(player.m_customData, source.Value);
+            }
+            catch (Exception e)
+            {
+                TripProblem = "its note of the trip failed: " + e.GetType().Name + " " + e.Message;
+                s_log?.Invoke("Vigil: AdjustablePortals' last ported from stepped aside: " + TripProblem);
+            }
+        }
+
+        /// <summary>The world id of the portal a trip or a picker starts at; none while its object has no ZDO.</summary>
+        private static VehicleId? SourceId(TeleportWorld source)
+        {
+            var view = source != null ? s_portalView(source) : null;
+            var zdo = view != null && view.IsValid() ? view.GetZDO() : null;
+            return zdo != null ? new VehicleId(zdo.m_uid.UserID, zdo.m_uid.ID) : (VehicleId?)null;
         }
 
         /// <summary>HUDCompass's markers, read by name; left alone where HUDCompass is missing or its names changed.</summary>
@@ -271,12 +342,16 @@ namespace Vigil.Recorder
             return true;
         }
 
-        private static void Toggle(object destination)
+        private static void Toggle(object destination) => ToggleId(IdOf(destination));
+
+        /// <summary>Marks or unmarks a portal for the character the favourites were read for; false when that character is not the one playing.</summary>
+        private static bool ToggleId(VehicleId portal)
         {
-            if (Player.m_localPlayer == null || Player.m_localPlayer != s_bookFor) return;
-            PortalFavourites.Toggle(s_favourites, IdOf(destination));
+            if (Player.m_localPlayer == null || Player.m_localPlayer != s_bookFor) return false;
+            PortalFavourites.Toggle(s_favourites, portal);
             Player.m_localPlayer.m_customData[PortalFavourites.BookKey] = PortalFavourites.FormatBook(s_favourites);
             s_toggled++;
+            return true;
         }
 
         /// <summary>Before the list is built: its own order taken once a picker, then the favourites first.</summary>
@@ -407,13 +482,14 @@ namespace Vigil.Recorder
         }
 
         /// <summary>The map picker opened: its destinations kept and the panel of favourites put beside the map.</summary>
-        private static void AfterMapOpen(bool __result, object __1)
+        private static void AfterMapOpen(TeleportWorld __0, bool __result, object __1)
         {
             if (!__result || !Ready) return;
             if (OnlyPortals) s_portalMaps++;
             if (!On) return;
             try
             {
+                s_sourceId = SourceId(__0);
                 s_mapDestinations.Clear();
                 if (__1 is IList destinations) foreach (var d in destinations) s_mapDestinations.Add(d);
                 if (!Book(s_mapDestinations)) return;
@@ -429,6 +505,7 @@ namespace Vigil.Recorder
         {
             DestroySide();
             s_mapDestinations.Clear();
+            s_sourceId = null;
             ShowHidden();
         }
 
@@ -469,7 +546,9 @@ namespace Vigil.Recorder
             DestroySide();
             var map = Minimap.instance;
             if (map == null || map.m_largeRoot == null) return;
-            float height =SideTop + SideFilter + 10f + SideListHeight + SideFoot;
+            // The row of buttons stands over the filter, when the portal the map was opened at is known.
+            float buttons = s_sourceId.HasValue ? SideButtons + SideGap : 0f;
+            float height = SideTop + buttons + SideFilter + 10f + SideListHeight + SideFoot;
             s_side = (GameObject)s_createPanel.Invoke(null, new object[] { map.m_largeRoot.transform, SideWidth, height, "Choose a destination" });
             var rt = (RectTransform)s_side.transform;
             // Centred pivot: Jotunn's window drag keeps a window on screen by its half size.
@@ -481,13 +560,15 @@ namespace Vigil.Recorder
             float inner = SideWidth - 32f;
             var canvas = s_side.GetComponentInParent<Canvas>();
             s_sideCamera = canvas != null && canvas.renderMode != RenderMode.ScreenSpaceOverlay ? canvas.worldCamera : null;
-            s_filter = (InputField)s_addTextField.Invoke(null, new object[] { s_side.transform, 16f, SideTop, inner - ClearWidth - 4f, SideFilter, "Filter..." });
-            var clear = (Button)s_addButton.Invoke(null, new object[] { s_side.transform, 16f + inner - ClearWidth, SideTop, ClearWidth, SideFilter, "X", new UnityAction(ClearFilter) });
+            if (s_sourceId.HasValue) PanelButtons(s_sourceId.Value, 16f, SideTop, inner);
+            float filterTop = SideTop + buttons;
+            s_filter = (InputField)s_addTextField.Invoke(null, new object[] { s_side.transform, 16f, filterTop, inner - ClearWidth - 4f, SideFilter, "Filter..." });
+            var clear = (Button)s_addButton.Invoke(null, new object[] { s_side.transform, 16f + inner - ClearWidth, filterTop, ClearWidth, SideFilter, "X", new UnityAction(ClearFilter) });
             clear.navigation = new Navigation { mode = Navigation.Mode.None };
             s_filter.onValueChanged.AddListener(_ => FillSide());
             s_filter.onEndEdit.AddListener(_ => FilterDone());
             s_filter.gameObject.AddComponent<FilterFocus>();
-            var holder = (RectTransform)s_newRect.Invoke(null, new object[] { "VigilPortalList", s_side.transform, 16f, SideTop + SideFilter + 10f, inner, SideListHeight });
+            var holder = (RectTransform)s_newRect.Invoke(null, new object[] { "VigilPortalList", s_side.transform, 16f, filterTop + SideFilter + 10f, inner, SideListHeight });
             var gui = s_guiInstance.GetValue(null);
             var handles = (ColorBlock)s_handleColors.GetValue(gui);
             var view = (GameObject)s_createScrollView.Invoke(gui, new object[] { holder, false, true, 8f, 4f, handles, new Color(0f, 0f, 0f, 0.5f), inner, SideListHeight });
@@ -498,6 +579,123 @@ namespace Vigil.Recorder
             s_sideWidth = inner - 16f;
             s_addText.Invoke(null, new object[] { s_side.transform, 16f, height - SideFoot + 2f, inner, SideFoot - 8f, "Star or right click a portal to mark it; drag a favourite by its grip to reorder.", 13, TextAnchor.MiddleLeft, (Color?)Orange });
             FillSide();
+        }
+
+        /// <summary>
+        /// The two buttons over the filter: "Favourite this portal" marks the portal the map was opened
+        /// at, which is no row of the list, and the button named for the portal the last trip started
+        /// from travels back there (<see cref="PortalFavourites.BackButton"/>). Without a known trip
+        /// step the favourite button takes the whole row.
+        /// </summary>
+        private static void PanelButtons(VehicleId source, float x, float y, float total)
+        {
+            var player = Player.m_localPlayer;
+            var last = player != null ? PortalFavourites.ReadLast(player.m_customData) : null;
+            bool backShown = TripProblem == null;
+            var (favouriteWidth, backWidth) = PortalFavourites.ButtonWidths(total, SideGap, backShown);
+            FavouriteButton(source, x, y, favouriteWidth);
+            if (backShown) GoBackButton(last, source, x + favouriteWidth + SideGap, y, backWidth);
+        }
+
+        private static void FavouriteButton(VehicleId source, float x, float y, float width)
+        {
+            bool lit = s_favourites.Contains(source);
+            Action click = null;
+            var button = (Button)s_addButton.Invoke(null, new object[] { s_side.transform, x, y, width, SideButtons, "", new UnityAction(() => click?.Invoke()) });
+            button.navigation = new Navigation { mode = Navigation.Mode.None };
+            float room = width - ButtonIconRoom - 8f;
+            var label = (Text)s_addText.Invoke(null, new object[] { button.transform, ButtonIconRoom, 0f, room, SideButtons, PortalFavourites.FavouriteLabel(lit), ButtonFont, TextAnchor.MiddleLeft, null });
+            FitText(label, room);
+            var star = ButtonStar(button.transform, lit ? Orange : StarOff);
+            click = () =>
+            {
+                if (!ToggleId(source)) return;
+                bool now = s_favourites.Contains(source);
+                label.text = PortalFavourites.FavouriteLabel(now);
+                FitText(label, room);
+                if (star != null) star.color = now ? Orange : StarOff;
+            };
+        }
+
+        private static void GoBackButton(VehicleId? last, VehicleId source, float x, float y, float width)
+        {
+            var (state, index) = PortalFavourites.BackButton(last, source, s_mapDestinations.Select(IdOf).ToList());
+            object destination = state == PortalFavourites.BackState.Ready ? s_mapDestinations[index] : null;
+            string name = destination != null ? NameOf(destination) : "";
+            bool ready = destination != null;
+            var button = (Button)s_addButton.Invoke(null, new object[] { s_side.transform, x, y, width, SideButtons, "", new UnityAction(() => { if (ready) Travel(destination); }) });
+            button.navigation = new Navigation { mode = Navigation.Mode.None };
+            button.interactable = ready;
+            float room = width - ButtonIconRoom - 8f;
+            var label = (Text)s_addText.Invoke(null, new object[] { button.transform, ButtonIconRoom, 0f, room, SideButtons, PortalFavourites.BackLabel(state, name), ButtonFont, TextAnchor.MiddleLeft, ready ? null : (Color?)Dim });
+            FitText(label, room);
+            BackArrow(button.transform, ready ? Orange : Dim);
+            // Pointer events reach a button that cannot be pressed too: the whole wording shows in its place.
+            var reveal = button.gameObject.AddComponent<NameReveal>();
+            reveal.Name = label;
+            reveal.Full = PortalFavourites.BackHover(state, name);
+            reveal.FullWidth = room;
+        }
+
+        /// <summary>A button's text at the largest size from <see cref="ButtonFont"/> down to <see cref="ButtonFontMin"/> that fits <paramref name="width"/>, cut with "..." when none does.</summary>
+        private static void FitText(Text text, float width)
+        {
+            if (text == null || string.IsNullOrEmpty(text.text)) return;
+            text.horizontalOverflow = HorizontalWrapMode.Overflow;
+            for (int size = ButtonFont; size >= ButtonFontMin; size--)
+            {
+                text.fontSize = size;
+                if (text.preferredWidth <= width) return;
+            }
+            Shorten(text, width);
+        }
+
+        private static Image ButtonStar(Transform button, Color colour)
+        {
+            var sprite = StarSprite();
+            if (sprite == null) return null;
+            var go = new GameObject("VigilButtonStar", typeof(RectTransform), typeof(Image)) { layer = button.gameObject.layer };
+            go.transform.SetParent(button, false);
+            var rt = (RectTransform)go.transform;
+            rt.anchorMin = rt.anchorMax = rt.pivot = new Vector2(0f, 1f);
+            rt.sizeDelta = new Vector2(ButtonIconSize, ButtonIconSize);
+            rt.anchoredPosition = new Vector2(8f, -(SideButtons - ButtonIconSize) / 2f);
+            var image = go.GetComponent<Image>();
+            image.sprite = sprite;
+            image.color = colour;
+            image.preserveAspect = true;
+            // The button takes the click.
+            image.raycastTarget = false;
+            return image;
+        }
+
+        /// <summary>A left arrow drawn from three bars, a stem and two arms meeting at its tip.</summary>
+        private static void BackArrow(Transform button, Color colour)
+        {
+            var go = new GameObject("VigilBackArrow", typeof(RectTransform)) { layer = button.gameObject.layer };
+            go.transform.SetParent(button, false);
+            var rt = (RectTransform)go.transform;
+            rt.anchorMin = rt.anchorMax = rt.pivot = new Vector2(0f, 1f);
+            rt.sizeDelta = new Vector2(ButtonIconSize, ButtonIconSize);
+            rt.anchoredPosition = new Vector2(8f, -(SideButtons - ButtonIconSize) / 2f);
+            Bar(go.transform, new Vector2(-1f, 0f), new Vector2(12f, 2.5f), 0f, colour);
+            Bar(go.transform, new Vector2(-3.5f, 3.5f), new Vector2(10f, 2.5f), 45f, colour);
+            Bar(go.transform, new Vector2(-3.5f, -3.5f), new Vector2(10f, 2.5f), -45f, colour);
+        }
+
+        /// <summary>A bar of <paramref name="size"/> centred <paramref name="centre"/> from its parent's middle, turned by <paramref name="degrees"/>.</summary>
+        private static void Bar(Transform parent, Vector2 centre, Vector2 size, float degrees, Color colour)
+        {
+            var go = new GameObject("Bar", typeof(RectTransform), typeof(Image)) { layer = parent.gameObject.layer };
+            go.transform.SetParent(parent, false);
+            var rt = (RectTransform)go.transform;
+            rt.anchorMin = rt.anchorMax = rt.pivot = new Vector2(0.5f, 0.5f);
+            rt.sizeDelta = size;
+            rt.anchoredPosition = centre;
+            rt.localRotation = Quaternion.Euler(0f, 0f, degrees);
+            var image = go.GetComponent<Image>();
+            image.color = colour;
+            image.raycastTarget = false;
         }
 
         /// <summary>The rows of the list, laid out again for the filter's text and the favourites.</summary>
